@@ -265,6 +265,13 @@ def test_spread_none_for_single_source():
     assert calc.weighted_spread_pct({"a": 50.0}, {"a": 1.0}, 50.0) is None
 
 
+def test_spread_none_when_only_one_source_has_weight():
+    # Ausgeschlossene Quellen (Gewicht 0) prüfen nichts gegen – kein „0 % / einig“
+    vals = {"a": 3.7, "b": 1.3, "c": 1.4}
+    assert calc.weighted_spread_pct(vals, {"a": 1.0, "b": 0.0, "c": 0.0}, 3.0) is None
+    assert calc.weighted_spread_pct(vals, {"a": 0.6, "b": 0.4, "c": 0.0}, 3.0) > 0
+
+
 def test_spread_reflects_raw_disagreement():
     vals = {"a": 38.0, "b": 67.0, "c": 59.0}
     weights = {"a": 0.2, "b": 0.39, "c": 0.41}

@@ -252,11 +252,11 @@ def weighted_spread_pct(
 ) -> Optional[float]:
     """Weighted standard deviation of per-source values, as a percent of ``ref``.
 
-    Returns ``None`` when fewer than two sources are present – with a single
+    Returns ``None`` when fewer than two sources carry weight – with a single
     source there is no cross-validation, so a "0 % / sources agree" reading
-    would be misleading.
+    would be misleading. Excluded sources (weight 0) do not count.
     """
-    items = [(s, v) for s, v in values.items() if s in weights]
+    items = [(s, v) for s, v in values.items() if weights.get(s, 0.0) > 0]
     if len(items) < 2:
         return None
     w_sum = sum(weights.get(s, 0.0) for s, _ in items)
