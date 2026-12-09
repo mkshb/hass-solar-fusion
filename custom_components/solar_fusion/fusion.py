@@ -101,21 +101,21 @@ def _shading_ratio(hourly: HourlyWh, factors: Dict[str, float]) -> float:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _build_solar_profile(
-    readings: List[SourceReading], today: date
+    hourly_maps: Iterable[HourlyWh], today: date
 ) -> Dict[str, float]:
     """
     Build a normalised hourly shape (fractions summing to 1.0) for a day.
 
     Priority:
-    1. Average of all available hourly_today profiles from readings.
+    1. Average of all available hourly profiles for that day in ``hourly_maps``.
     2. Generic Gaussian bell-curve (peak at 13:00, sigma ~3h).
     """
     today_str = today.isoformat()
     combined: Dict[str, float] = {}
     contributing_sources = 0
 
-    for reading in readings:
-        hourly = reading.hourly_today or {}
+    for hourly in hourly_maps:
+        hourly = hourly or {}
         day_slots = {k: v for k, v in hourly.items() if k.startswith(today_str)}
         if not day_slots:
             continue
@@ -392,18 +392,30 @@ class FusionEngine:
             )
             # Build a solar-shape profile from today's data (or generic bell curve)
             # and distribute the daily total across 24 hourly slots.
-            profile = _build_solar_profile(readings, _today)
+            profile = _build_solar_profile((r.hourly_today for r in readings), _today)
             # Rewrite the date part from today to target_date
             shape = {
                 slot.replace(_today.isoformat(), date_str): fraction
                 for slot, fraction in profile.items()
             }
             shapes = {sid: shape for sid in raw_by_sid}
+            fill: Dict[str, float] = {}
         else:
             shapes = day_hourly
+            # Quellen ohne Stundenwerte (Forecast.Solar aus Core) verteilen ihren
+            # Tageswert nach der mittleren Form der übrigen. Ohne das fehlten sie
+            # in jeder Stunde – als einzige Quelle mit Gewicht wurde alles 0.
+            # Ihr Verschattungsverhältnis bleibt das Mittel der übrigen (wie in
+            # shading_ratios, der Grundlage des Morgen-Snapshots).
+            fill = (
+                _build_solar_profile(day_hourly.values(), target_date)
+                if not all(day_hourly.values()) else {}
+            )
 
         # Verschattung: Faktor je Slot, Verhältnis korrigiert/roh je Quelle
-        factors = self.slot_factors({slot for sh in shapes.values() for slot in sh})
+        factors = self.slot_factors(
+            {slot for sh in shapes.values() for slot in sh} | set(fill)
+        )
         ratios = self._ratios_for_shapes(shapes, factors)
         self.last_shading_ratios[date_str] = ratios
         targets = {
@@ -423,6 +435,15 @@ class FusionEngine:
                 for slot, fraction in shapes[sid].items():
                     slots.setdefault(slot, {})[sid] = round(
                         target_wh * fraction * f.get(slot, 1.0) / ratio, 1
+                    )
+                continue
+            if not day_hourly[sid]:
+                # Form der übrigen; nach Verschattung ergibt die Summe den Tageswert
+                kept = sum(fraction * f.get(slot, 1.0) for slot, fraction in fill.items())
+                target_wh = max(0.0, targets[sid] * 1000.0)
+                for slot, fraction in fill.items():
+                    slots.setdefault(slot, {})[sid] = (
+                        target_wh * fraction * f.get(slot, 1.0) / kept if kept > 0 else 0.0
                     )
                 continue
             denom = raw_by_sid[sid] * ratio

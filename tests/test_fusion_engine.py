@@ -145,6 +145,40 @@ def test_unlearned_cells_do_not_activate_shading():
     assert engine.slot_factors({f"{TODAY.isoformat()}T17:00"}) == {}
 
 
+# ── Quellen ohne Stundenwerte ───────────────────────────────────────────────
+
+def _fs_only_weighted_history():
+    """Forecast.Solar trifft gut, Open-Meteo und Solcast liegen weit daneben (ausgeschlossen)."""
+    return (_records("forecast_solar", 14, error=0.5) + _records(OM, 14, error=12.0)
+            + _records("solcast", 14, error=-12.0))
+
+
+def test_sole_weighted_source_without_hourly_values_keeps_its_forecast():
+    # Forecast.Solar aus Core hat keine Stundenwerte. War es die einzige Quelle
+    # mit Gewicht, fiel jede Stunde auf 0 – und damit die ganze Prognose.
+    readings = [_reading("forecast_solar", 20.0, tomorrow_kwh=18.0, hourly=False),
+                _reading(OM, 38.0), _reading("solcast", 41.0)]
+    engine = _engine(_fs_only_weighted_history(), shading_apply=False)
+    for day, raw in ((TODAY, 20.0), (TOMORROW, 18.0)):
+        fused, _, weights = engine.fuse(readings, day)
+        assert weights == {"forecast_solar": 1.0, OM: 0.0, "solcast": 0.0}
+        target = engine._calibrate("forecast_solar", raw, day.month)
+        assert abs(sum(fused.values()) / 1000.0 - target) < 0.01, sum(fused.values())
+        # Die Stundenform kommt von den Quellen, die Stundenwerte haben (Maximum 14:30)
+        assert max(fused, key=fused.get) in {f"{day}T14:00", f"{day}T15:00"}
+
+
+def test_source_without_hourly_values_follows_the_shape_of_the_others():
+    # Mit Gewicht neben anderen Quellen: Tagessumme wie bisher, Form der übrigen
+    readings = [_reading("forecast_solar", 20.0, hourly=False),
+                _reading(OM, 38.0), _reading("solcast", 41.0)]
+    engine = _engine(shading_apply=False)
+    fused, _, weights = engine.fuse(readings, TODAY)
+    assert all(abs(w - 1 / 3) < 1e-3 for w in weights.values())
+    assert abs(sum(fused.values()) / 1000.0 - (20.0 + 38.0 + 41.0) / 3) < 0.01
+    assert max(fused, key=fused.get) in {f"{TODAY}T14:00", f"{TODAY}T15:00"}
+
+
 # ── plain-script runner (no pytest needed) ──────────────────────────────────
 
 if __name__ == "__main__":
